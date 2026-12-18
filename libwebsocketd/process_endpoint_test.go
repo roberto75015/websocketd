@@ -6,10 +6,12 @@
 package libwebsocketd
 
 import (
+	"bytes"
 	"encoding/json"
 	"runtime"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func quietLogScope() *LogScope {
@@ -301,5 +303,63 @@ func TestPassStderrTagMessageEscaping(t *testing.T) {
 	want := "quote \" backslash \\ newline\ntab\ttab"
 	if envelope.Data != want {
 		t.Errorf("data = %q, want %q", envelope.Data, want)
+	}
+}
+
+// TestRawModeMultibyteUTF8NotSplit verifies that a multi-byte UTF-8 sequence
+// written as a single OS write (e.g. an emoji) is relayed as a single message,
+// not split into one-byte fragments each of which is invalid UTF-8.
+//
+// In raw mode the previous implementation called ReadByte once per loop
+// iteration, so F0 9F 8D 8E (🍎) arrived as four separate messages.
+// Each single byte is invalid UTF-8, which causes browsers to close the
+// WebSocket connection with 1002 (protocol error).
+func TestRawModeMultibyteUTF8NotSplit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses /bin/sh")
+	}
+	// printf writes all 4 bytes in a single write(2) call. Octal escapes are
+	// used because \xNN is not portable across all /bin/sh implementations.
+	lp, err := launchCmd("/bin/sh", []string{"-c", `printf '\360\237\215\216'`}, nil)
+	if err != nil {
+		t.Fatalf("launchCmd failed: %v", err)
+	}
+
+	pe := NewProcessEndpoint(lp, true, false, quietLogScope(), false)
+	pe.StartReading()
+	defer pe.Terminate()
+
+	var msgs [][]byte
+	deadline := time.After(5 * time.Second)
+loop:
+	for {
+		select {
+		case msg, ok := <-pe.Output():
+			if !ok {
+				break loop
+			}
+			msgs = append(msgs, msg)
+		case <-deadline:
+			t.Fatal("timeout waiting for messages")
+		}
+	}
+
+	if len(msgs) == 0 {
+		t.Fatal("no messages received")
+	}
+
+	// Every relayed chunk must be valid UTF-8: a split sequence (e.g. 0xF0
+	// alone) would cause a WebSocket text-frame protocol error on the client.
+	for i, msg := range msgs {
+		if !utf8.Valid(msg) {
+			t.Errorf("message %d is not valid UTF-8: %x (all messages: %v)", i, msg, msgs)
+		}
+	}
+
+	// The combined bytes must equal the original emoji.
+	got := bytes.Join(msgs, nil)
+	want := []byte{0xf0, 0x9f, 0x8d, 0x8e}
+	if !bytes.Equal(got, want) {
+		t.Errorf("combined bytes = %x, want %x", got, want)
 	}
 }

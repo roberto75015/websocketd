@@ -4,6 +4,26 @@ Latest entries first. Record significant decisions, architecture changes, and no
 
 ---
 
+## 2026-12-19 - --raw mode byte-by-byte split broke multi-byte UTF-8
+
+`relayStdout` in raw mode called `ReadByte()` once per loop iteration and
+sent each byte as a separate WebSocket text message. A multi-byte UTF-8
+sequence written atomically by the subprocess (e.g. an emoji like 🍎,
+F0 9F 8D 8E) arrived as four single-byte messages. Each fragment is
+invalid UTF-8, which causes browsers to close the connection with
+1002 (protocol error).
+
+Fix: replace `ReadByte()` with `Peek(1)` + `Buffered()` + `ReadFull`. The
+`Peek(1)` fills the internal bufio buffer from the OS in one read(2) call,
+so bytes written in the same subprocess write(2) land in the buffer
+together. `Buffered()` returns how many bytes arrived, and `ReadFull` reads
+them all as a single chunk. This means one subprocess write → one WebSocket
+frame, and a 4-byte emoji stays intact.
+
+This does not fix the pathological case where the subprocess writes one byte
+at a time to stdout (each byte will still be its own frame). For arbitrary
+binary data that is not UTF-8, `--binary` is the right flag.
+
 ## 2026-09-07 - What qa/plans still holds that no test does
 
 162 of the 317 cases are now asserted by a named test or CI job; the other

@@ -1,3 +1,13 @@
+Version 0.5.1 (unreleased)
+
+* Fix: --raw mode split multi-byte UTF-8 sequences (e.g. emoji) across
+  separate WebSocket text frames, one byte per frame. Each fragment is invalid
+  UTF-8 on its own, so browsers closed the connection with 1002 (protocol
+  error: Invalid UTF-8 in text frame). Bytes written in a single OS write call
+  are now relayed as a single frame, keeping multi-byte characters intact.
+  Users sending truly arbitrary binary data (not UTF-8 text) should also pass
+  --binary to use binary WebSocket frames.
+
 Version 0.5.0 (Apr 26, 2026)
 
 Breaking changes — read before upgrading:

@@ -148,10 +148,16 @@ func (pe *ProcessEndpoint) relayStdout(wrap func([]byte) []byte, finish func()) 
 		var buf []byte
 		var err error
 		if pe.raw {
-			var b byte
-			b, err = bufin.ReadByte()
-			if err == nil {
-				buf = []byte{b}
+			// Peek at one byte to block until data arrives and fill the
+			// internal buffer. Then read all buffered bytes at once so
+			// that multi-byte UTF-8 sequences written in a single OS
+			// write (e.g. emoji) are relayed as one message rather than
+			// one-byte fragments, each of which is invalid UTF-8 and
+			// triggers a WebSocket 1002 protocol error on the client.
+			if _, err = bufin.Peek(1); err == nil {
+				n := bufin.Buffered()
+				buf = make([]byte, n)
+				_, err = io.ReadFull(bufin, buf)
 			}
 		} else {
 			buf, err = bufin.ReadBytes('\n')
